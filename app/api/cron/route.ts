@@ -3,212 +3,184 @@ import { supabaseAdmin } from '@/lib/supabase';
 import { rewriteNewsWithGemini } from '@/lib/gemini-writer';
 import { processNewsImage } from '@/lib/image-processor';
 
-function toSlug(text: string): string {
-  return (
-    text
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '')
-      .slice(0, 70) +
-    '-' +
-    Date.now().toString(36)
-  );
+export const dynamic = 'force-dynamic';
+export const maxDuration = 60;
+
+interface NewsCandidate {
+  trendingTopic: string;
+  title: string;
+  snippet: string;
+  imageUrl?: string;
 }
 
-function extractTag(xml: string, tag: string): string {
-  const escaped = tag.replace(':', '\\:');
-  const match = xml.match(
-    new RegExp(
-      `<${escaped}[^>]*>(?:<!\\[CDATA\\[)?([\\s\\S]*?)(?:\\]\\]>)?<\\/${escaped}>`,
-      'i'
-    )
-  );
-  return match ? match[1].trim() : '';
-}
-
-function decodeHtml(str: string): string {
-  return str
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&apos;/g, "'")
-    .replace(/<[^>]+>/g, '')
-    .trim();
-}
-
-interface TrendItem {
-  topic: string;
-  pictureUrl: string | null;
-}
-
-async function getUsTrendingTopics(): Promise<TrendItem[]> {
+async function fetchUSTrendingTopics(): Promise<string[]> {
   try {
-    const res = await fetch('https://trends.google.com/trending/rss?geo=US', {
+    const res = await fetch(
+      'https://trends.google.com/trending/rss?geo=US',
+      {
+        headers: { 'User-Agent': 'Mozilla/5.0' },
+        cache: 'no-store',
+      }
+    );
+    if (res.ok) {
+      const xml = await res.text();
+      const matches = [...xml.matchAll(/<title><!\[CDATA\[(.*?)\]\]><\/title>|<title>(.*?)<\/title>/g)];
+      const topics = matches
+        .map((m) => (m[1] || m[2] || '').trim())
+        .filter((t) => t && !t.toLowerCase().includes('daily search trends') && !t.toLowerCase().includes('trending'));
+      if (topics.length > 0) {
+        return [...new Set(topics)].slice(0, 8);
+      }
+    }
+  } catch {
+    // Fallback to Google News US top stories topics if Trends RSS is rate-limited
+  }
+
+  return [
+    'US economy Federal Reserve',
+    'Artificial intelligence tech news',
+    'NFL NBA MLB sports news',
+    'US politics policy update',
+    'Hollywood entertainment news',
+  ];
+}
+
+async function fetchNewsForTopic(topic: string): Promise<NewsCandidate | null> {
+  try {
+    const query = encodeURIComponent(`${topic} US news`);
+    const rssUrl = `https://news.google.com/rss/search?q=${query}&hl=en-US&gl=US&ceid=US:en`;
+    const res = await fetch(rssUrl, {
+      headers: { 'User-Agent': 'Mozilla/5.0' },
       cache: 'no-store',
     });
-    if (!res.ok) return [];
+
+    if (!res.ok) return null;
     const xml = await res.text();
-    const items = xml.match(/<item>[\s\S]*?<\/item>/gi) || [];
 
-    return items
-      .map((item) => {
-        const topic = decodeHtml(extractTag(item, 'title'));
-        const pic = extractTag(item, 'ht:picture');
-        return {
-          topic,
-          pictureUrl: pic && pic.startsWith('http') ? pic : null,
-        };
-      })
-      .filter((t) => Boolean(t.topic))
-      .slice(0, 5);
-  } catch {
-    return [];
-  }
-}
+    const itemMatch = xml.match(/<item>([\s\S]*?)<\/item>/);
+    if (!itemMatch) return null;
 
-async function fetchGoogleNewsForQuery(
-  query: string,
-  fallbackImage: string | null
-) {
-  const url = `https://news.google.com/rss/search?q=${encodeURIComponent(
-    query
-  )}&hl=en-US&gl=US&ceid=US:en`;
+    const itemXml = itemMatch[1];
+    const titleMatch = itemXml.match(/<title><!\[CDATA\[([\s\S]*?)\]\]>|<title>([\s\S]*?)<\/title>/);
+    const descMatch = itemXml.match(/<description><!\[CDATA\[([\s\S]*?)\]\]>|<description>([\s\S]*?)<\/description>/);
 
-  const res = await fetch(url, { cache: 'no-store' });
-  if (!res.ok) return [];
+    const rawTitle = (titleMatch?.[1] || titleMatch?.[2] || topic)
+      .replace(/\s+-\s+[^-]+$/, '')
+      .trim();
 
-  const xml = await res.text();
-  const items = xml.match(/<item>[\s\S]*?<\/item>/gi) || [];
-
-  return items.slice(0, 2).map((item) => {
-    const rawTitle = decodeHtml(extractTag(item, 'title'));
-    const link = extractTag(item, 'link');
-    const rawDesc = extractTag(item, 'description');
-    const cleanDesc = decodeHtml(rawDesc);
-    const sourceName =
-      decodeHtml(extractTag(item, 'source')) || 'Google News';
-
-    const imgMatch = rawDesc.match(/<img[^>]+src=["']([^"']+)["']/i);
-    const imageUrl =
-      imgMatch && imgMatch[1].startsWith('http')
-        ? imgMatch[1]
-        : fallbackImage;
-
-    const lastDash = rawTitle.lastIndexOf(' - ');
-    const title = lastDash > 0 ? rawTitle.slice(0, lastDash).trim() : rawTitle;
+    const rawSnippet = (descMatch?.[1] || descMatch?.[2] || topic)
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/&amp;/g, '&')
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;/g, "'")
+      .replace(/\s+/g, ' ')
+      .trim();
 
     return {
-      title,
-      description: cleanDesc || title,
-      link,
-      imageUrl,
-      sourceName,
+      trendingTopic: topic,
+      title: rawTitle,
+      snippet: rawSnippet.slice(0, 800),
     };
-  });
+  } catch {
+    return null;
+  }
 }
 
 export async function GET(req: NextRequest) {
-  try {
-    const secretParam = req.nextUrl.searchParams.get('secret');
-    const expectedSecret = process.env.CRON_SECRET;
+  const secret = req.nextUrl.searchParams.get('secret');
+  const authHeader = req.headers.get('authorization');
+  const expectedSecret = process.env.CRON_SECRET;
 
-    if (expectedSecret && secretParam !== expectedSecret) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  const isAuthorized =
+    Boolean(expectedSecret) &&
+    (secret === expectedSecret || authHeader === `Bearer ${expectedSecret}`);
+
+  if (!isAuthorized) {
+    return NextResponse.json({ ok: false, error: 'Unauthorized' }, { status: 401 });
+  }
+
+  const trendingTopics = await fetchUSTrendingTopics();
+  const publishedTitles: string[] = [];
+  const errors: string[] = [];
+
+  // طابور معالجة يختار حتى 3 مواضيع غير مكررة في كل دورة (كل 30 دقيقة)
+  const queue: NewsCandidate[] = [];
+
+  for (const topic of trendingTopics) {
+    if (queue.length >= 3) break;
+
+    const { data: existing } = await supabaseAdmin
+      .from('articles')
+      .select('id')
+      .ilike('title', `%${topic.slice(0, 35)}%`)
+      .limit(1);
+
+    if (existing && existing.length > 0) {
+      continue;
     }
 
-    const trends = await getUsTrendingTopics();
-    const candidates = (
-      await Promise.all(
-        trends.slice(0, 3).map((t) =>
-          fetchGoogleNewsForQuery(t.topic, t.pictureUrl)
-        )
-      )
-    ).flat();
+    const candidate = await fetchNewsForTopic(topic);
+    if (candidate) {
+      queue.push(candidate);
+    }
+  }
 
-    let publishedCount = 0;
-    const errors: string[] = [];
+  for (const item of queue) {
+    try {
+      const rewritten = await rewriteNewsWithGemini(
+        item.title,
+        item.snippet,
+        item.trendingTopic
+      );
 
-    for (const item of candidates) {
-      if (publishedCount >= 3) break;
-      if (!item.title || !item.link || !item.imageUrl) continue;
-
-      const { data: existing } = await supabaseAdmin
-        .from('articles')
-        .select('id')
-        .eq('source_url', item.link)
-        .maybeSingle();
-
-      if (existing) continue;
-
-      let processedBuffer: Buffer;
+      let processedImageUrl: string | null = null;
       try {
-        processedBuffer = await processNewsImage(item.imageUrl);
-      } catch (e) {
-        errors.push(`Image error: ${e instanceof Error ? e.message : 'unknown'}`);
-        continue;
+        processedImageUrl = await processNewsImage(item.imageUrl || null, rewritten.category);
+      } catch {
+        processedImageUrl = null;
       }
 
-      let rewritten;
-      try {
-        rewritten = await rewriteNewsWithGemini({
-          title: item.title,
-          description: item.description,
-          sourceName: item.sourceName,
-        });
-      } catch (e) {
-        errors.push(`Gemini error: ${e instanceof Error ? e.message : 'unknown'}`);
-        continue;
-      }
-
-      const fileName = `article-${Date.now()}-${Math.random()
-        .toString(36)
-        .slice(2, 8)}.jpg`;
-
-      const { error: uploadError } = await supabaseAdmin.storage
-        .from('news-images')
-        .upload(fileName, processedBuffer, {
-          contentType: 'image/jpeg',
-          upsert: false,
-        });
-
-      if (uploadError) {
-        errors.push(`Upload error: ${uploadError.message}`);
-        continue;
-      }
-
-      const { data: publicUrlData } = supabaseAdmin.storage
-        .from('news-images')
-        .getPublicUrl(fileName);
-
-      const { error: insertError } = await supabaseAdmin.from('articles').insert({
+      const payloadWithSeo: Record<string, unknown> = {
         title: rewritten.title,
-        slug: toSlug(rewritten.title),
-        excerpt: rewritten.excerpt,
+        slug: rewritten.slug,
         category: rewritten.category,
-        why_it_matters: rewritten.why_it_matters,
-        body_html: rewritten.body_html,
-        image_url: publicUrlData.publicUrl,
-        source_url: item.link,
-        source_name: item.sourceName,
-      });
+        meta_description: rewritten.metaDescription,
+        tags: rewritten.tags,
+        summary: rewritten.summary,
+        content: rewritten.content,
+        image_url: processedImageUrl,
+      };
+
+      const { error: insertError } = await supabaseAdmin
+        .from('articles')
+        .insert(payloadWithSeo);
 
       if (insertError) {
-        errors.push(`DB insert error: ${insertError.message}`);
-      } else {
-        publishedCount += 1;
-      }
-    }
+        // Fallback في حال لم تُنفذ أعمدة SEO بعد
+        const { error: fallbackError } = await supabaseAdmin.from('articles').insert({
+          title: rewritten.title,
+          summary: rewritten.summary,
+          content: rewritten.content,
+          image_url: processedImageUrl,
+        });
 
-    return NextResponse.json({
-      ok: true,
-      trendingTopicsUsed: trends.map((t) => t.topic),
-      published: publishedCount,
-      errors: errors.slice(0, 3),
-    });
-  } catch (err) {
-    const message = err instanceof Error ? err.message : 'Unexpected error';
-    return NextResponse.json({ error: message }, { status: 500 });
+        if (fallbackError) {
+          throw new Error(fallbackError.message);
+        }
+      }
+
+      publishedTitles.push(rewritten.title);
+    } catch (err: any) {
+      errors.push(err?.message || String(err));
+    }
   }
+
+  return NextResponse.json({
+    ok: true,
+    trendingTopicsUsed: trendingTopics.slice(0, 5),
+    queued: queue.length,
+    published: publishedTitles.length,
+    publishedTitles,
+    errors,
+  });
 }
