@@ -138,7 +138,7 @@ export async function GET(req: NextRequest) {
         processedImageUrl = null;
       }
 
-      const payloadWithSeo: Record<string, unknown> = {
+      const { error: insertError } = await supabaseAdmin.from('articles').insert({
         title: rewritten.title,
         slug: rewritten.slug,
         category: rewritten.category,
@@ -147,11 +147,7 @@ export async function GET(req: NextRequest) {
         summary: rewritten.summary,
         content: rewritten.content,
         image_url: processedImageUrl,
-      };
-
-      const { error: insertError } = await supabaseAdmin
-        .from('articles')
-        .insert(payloadWithSeo);
+      });
 
       if (insertError) {
         const { error: fallbackError } = await supabaseAdmin.from('articles').insert({
@@ -167,8 +163,9 @@ export async function GET(req: NextRequest) {
       }
 
       publishedTitles.push(rewritten.title);
-    } catch (err: any) {
-      errors.push(err?.message || String(err));
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      errors.push(message);
     }
   }
 
