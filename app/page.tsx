@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import { unstable_noStore as noStore } from 'next/cache';
+import { Suspense } from 'react';
 import { supabaseAdmin } from '@/lib/supabase';
 
 interface ArticleRow {
@@ -20,18 +20,17 @@ function getArticleHref(article: ArticleRow): string {
   return `/article/${encodeURIComponent(identifier)}`;
 }
 
-export default async function HomePage({
-  searchParams,
+async function NewsFeed({
+  searchParamsPromise,
 }: {
-  searchParams: Promise<{ category?: string; q?: string }>;
+  searchParamsPromise: Promise<{ category?: string; q?: string }>;
 }) {
-  noStore();
-
-  const resolvedParams = await searchParams;
+  const resolvedParams = await searchParamsPromise;
   const selectedCategory = resolvedParams?.category || 'All';
   const queryText = (resolvedParams?.q || '').trim().toLowerCase();
 
-  const { data, error } = await supabaseAdmin
+  const db = supabaseAdmin as any;
+  const { data, error } = await db
     .from('articles')
     .select('*')
     .order('created_at', { ascending: false })
@@ -318,5 +317,23 @@ export default async function HomePage({
         </div>
       </footer>
     </div>
+  );
+}
+
+export default function HomePage({
+  searchParams,
+}: {
+  searchParams: Promise<{ category?: string; q?: string }>;
+}) {
+  return (
+    <Suspense
+      fallback={
+        <div className="min-h-screen bg-slate-50 flex items-center justify-center text-slate-500 text-sm">
+          Loading US Pulse News...
+        </div>
+      }
+    >
+      <NewsFeed searchParamsPromise={searchParams} />
+    </Suspense>
   );
 }
