@@ -2,8 +2,6 @@ import Link from 'next/link';
 import { unstable_noStore as noStore } from 'next/cache';
 import { supabaseAdmin } from '@/lib/supabase';
 
-export const revalidate = 0;
-
 interface ArticleRow {
   id: string;
   slug?: string | null;
