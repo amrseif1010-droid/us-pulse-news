@@ -3,7 +3,6 @@ import { supabaseAdmin } from '@/lib/supabase';
 import { rewriteNewsWithGemini } from '@/lib/gemini-writer';
 import { processNewsImage } from '@/lib/image-processor';
 
-export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
 
 interface NewsCandidate {
@@ -103,7 +102,6 @@ export async function GET(req: NextRequest) {
   const publishedTitles: string[] = [];
   const errors: string[] = [];
 
-  // طابور معالجة يختار حتى 3 مواضيع غير مكررة في كل دورة (كل 30 دقيقة)
   const queue: NewsCandidate[] = [];
 
   for (const topic of trendingTopics) {
@@ -156,7 +154,6 @@ export async function GET(req: NextRequest) {
         .insert(payloadWithSeo);
 
       if (insertError) {
-        // Fallback في حال لم تُنفذ أعمدة SEO بعد
         const { error: fallbackError } = await supabaseAdmin.from('articles').insert({
           title: rewritten.title,
           summary: rewritten.summary,
