@@ -32,7 +32,7 @@ async function fetchUSTrendingTopics(): Promise<string[]> {
       }
     }
   } catch {
-    // Fallback to Google News US top stories topics if Trends RSS is rate-limited
+    // Fallback topics
   }
 
   return [
@@ -99,6 +99,8 @@ export async function GET(req: NextRequest) {
   }
 
   const db = supabaseAdmin as any;
+  const runImageProcessor = processNewsImage as (img: string | null, cat: string) => Promise<string | null>;
+
   const trendingTopics = await fetchUSTrendingTopics();
   const publishedTitles: string[] = [];
   const errors: string[] = [];
@@ -134,7 +136,7 @@ export async function GET(req: NextRequest) {
 
       let processedImageUrl: string | null = null;
       try {
-        processedImageUrl = await processNewsImage(item.imageUrl || null, rewritten.category);
+        processedImageUrl = await runImageProcessor(item.imageUrl || null, rewritten.category);
       } catch {
         processedImageUrl = null;
       }
