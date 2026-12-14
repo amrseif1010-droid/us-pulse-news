@@ -1,6 +1,5 @@
 import Link from 'next/link';
 import { Suspense } from 'react';
-import { notFound } from 'next/navigation';
 import { supabaseAdmin } from '@/lib/supabase';
 
 interface ArticleDetail {
@@ -24,33 +23,60 @@ async function ArticleContent({
   paramsPromise: Promise<{ slug: string }>;
 }) {
   const { slug } = await paramsPromise;
-  const decodedSlug = decodeURIComponent(slug || '');
+  const decodedSlug = decodeURIComponent(slug || '').trim();
   const db = supabaseAdmin as any;
 
   let article: ArticleDetail | null = null;
 
-  const { data: bySlug } = await db
-    .from('articles')
-    .select('*')
-    .eq('slug', decodedSlug)
-    .limit(1);
-
-  if (Array.isArray(bySlug) && bySlug.length > 0) {
-    article = bySlug[0];
-  } else {
-    const { data: byId } = await db
+  if (decodedSlug) {
+    const { data: bySlug } = await db
       .from('articles')
       .select('*')
-      .eq('id', decodedSlug)
+      .eq('slug', decodedSlug)
       .limit(1);
 
-    if (Array.isArray(byId) && byId.length > 0) {
-      article = byId[0];
+    if (Array.isArray(bySlug) && bySlug.length > 0) {
+      article = bySlug[0];
+    } else {
+      const { data: byId } = await db
+        .from('articles')
+        .select('*')
+        .eq('id', decodedSlug)
+        .limit(1);
+
+      if (Array.isArray(byId) && byId.length > 0) {
+        article = byId[0];
+      }
     }
   }
 
   if (!article) {
-    notFound();
+    return (
+      <div dir="ltr" className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
+        <header className="bg-white border-b border-slate-200">
+          <div className="max-w-4xl mx-auto px-4 py-4 flex items-center justify-between">
+            <Link href="/" className="font-black text-lg text-slate-900">
+              US Pulse News
+            </Link>
+            <Link href="/" className="text-sm font-semibold text-red-700">
+              &larr; Back to Home
+            </Link>
+          </div>
+        </header>
+        <main className="max-w-2xl mx-auto px-4 py-16 text-center space-y-4">
+          <h1 className="text-2xl font-extrabold text-slate-900">Story Not Found</h1>
+          <p className="text-sm text-slate-600">
+            This story link may have expired or been updated. Explore the latest US stories on the homepage.
+          </p>
+          <Link
+            href="/"
+            className="inline-block rounded-lg bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white"
+          >
+            Go to Latest Headlines
+          </Link>
+        </main>
+      </div>
+    );
   }
 
   const { data: relatedData } = await db
@@ -67,13 +93,14 @@ async function ArticleContent({
     (article.summary ? `<p>${article.summary}</p>` : '') ||
     (article.excerpt ? `<p>${article.excerpt}</p>` : '<p>Full report available shortly.</p>');
 
-  const formattedHtml = rawHtml.includes('<p>') || rawHtml.includes('<h2>')
-    ? rawHtml
-    : rawHtml
-        .split(/\n+/)
-        .filter((line) => line.trim().length > 0)
-        .map((line) => `<p>${line}</p>`)
-        .join('\n');
+  const formattedHtml =
+    rawHtml.includes('<p>') || rawHtml.includes('<h2>')
+      ? rawHtml
+      : rawHtml
+          .split(/\n+/)
+          .filter((line) => line.trim().length > 0)
+          .map((line) => `<p>${line}</p>`)
+          .join('\n');
 
   const tagsList = Array.isArray(article.tags) ? article.tags : [];
 
