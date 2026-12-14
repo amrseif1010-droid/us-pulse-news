@@ -99,8 +99,6 @@ export async function GET(req: NextRequest) {
   }
 
   const db = supabaseAdmin as any;
-  const runImageProcessor = processNewsImage as (img: string | null, cat: string) => Promise<string | null>;
-
   const trendingTopics = await fetchUSTrendingTopics();
   const publishedTitles: string[] = [];
   const errors: string[] = [];
@@ -134,11 +132,31 @@ export async function GET(req: NextRequest) {
         item.trendingTopic
       );
 
-      let processedImageUrl: string | null = null;
-      try {
-        processedImageUrl = await runImageProcessor(item.imageUrl || null, rewritten.category);
-      } catch {
-        processedImageUrl = null;
+      let processedImageUrl: string | null = item.imageUrl || null;
+      if (item.imageUrl) {
+        try {
+          const imgBuffer = await processNewsImage(item.imageUrl);
+          if (imgBuffer) {
+            const fileName = `news-${Date.now()}-${Math.random().toString(36).slice(2, 7)}.jpg`;
+            const { error: uploadErr } = await db.storage
+              .from('news-images')
+              .upload(fileName, imgBuffer, {
+                contentType: 'image/jpeg',
+                upsert: true,
+              });
+
+            if (!uploadErr) {
+              const { data: pubData } = db.storage
+                .from('news-images')
+                .getPublicUrl(fileName);
+              if (pubData?.publicUrl) {
+                processedImageUrl = pubData.publicUrl;
+              }
+            }
+          }
+        } catch {
+          processedImageUrl = item.imageUrl || null;
+        }
       }
 
       const { error: insertError } = await db.from('articles').insert({
