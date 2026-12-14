@@ -9,7 +9,7 @@ interface NewsCandidate {
   trendingTopic: string;
   title: string;
   snippet: string;
-  imageUrl?: string;
+  imageUrl: string;
 }
 
 function makeSafeSlug(title: string, index: number): string {
@@ -21,6 +21,18 @@ function makeSafeSlug(title: string, index: number): string {
     .replace(/-+/g, '-')
     .slice(0, 65);
   return `${base || 'us-news'}-${Date.now().toString(36)}-${index}`;
+}
+
+function getTopicFallbackImage(topic: string, index: number): string {
+  const cleanKeywords = topic
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .slice(0, 2)
+    .join(',');
+  const tag = encodeURIComponent(cleanKeywords || 'news,usa');
+  return `https://loremflickr.com/1200/675/${tag}?lock=${Date.now() % 1000 + index}`;
 }
 
 async function fetchUSTrendingTopics(): Promise<string[]> {
@@ -59,7 +71,7 @@ async function fetchUSTrendingTopics(): Promise<string[]> {
   ];
 }
 
-async function fetchNewsForTopic(topic: string): Promise<NewsCandidate | null> {
+async function fetchNewsForTopic(topic: string, index: number): Promise<NewsCandidate | null> {
   try {
     const query = encodeURIComponent(`${topic} US news`);
     const rssUrl = `https://news.google.com/rss/search?q=${query}&hl=en-US&gl=US&ceid=US:en`;
@@ -81,6 +93,7 @@ async function fetchNewsForTopic(topic: string): Promise<NewsCandidate | null> {
     const descMatch = itemXml.match(
       /<description><!\[CDATA\[([\s\S]*?)\]\]>|<description>([\s\S]*?)<\/description>/
     );
+    const mediaMatch = itemXml.match(/url="(https?:\/\/[^"]+\.(?:jpg|jpeg|png|webp)[^"]*)"/i);
 
     const rawTitle = (titleMatch?.[1] || titleMatch?.[2] || topic)
       .replace(/\s+-\s+[^-]+$/, '')
@@ -94,10 +107,13 @@ async function fetchNewsForTopic(topic: string): Promise<NewsCandidate | null> {
       .replace(/\s+/g, ' ')
       .trim();
 
+    const imageUrl = mediaMatch?.[1] || getTopicFallbackImage(topic, index);
+
     return {
       trendingTopic: topic,
       title: rawTitle,
       snippet: rawSnippet.slice(0, 800),
+      imageUrl,
     };
   } catch {
     return null;
@@ -128,8 +144,9 @@ export async function GET(req: NextRequest) {
 
   const queue: NewsCandidate[] = [];
 
-  for (const topic of trendingTopics) {
+  for (let idx = 0; idx < trendingTopics.length; idx++) {
     if (queue.length >= 3) break;
+    const topic = trendingTopics[idx];
 
     const { data: existing } = await db
       .from('articles')
@@ -141,7 +158,7 @@ export async function GET(req: NextRequest) {
       continue;
     }
 
-    const candidate = await fetchNewsForTopic(topic);
+    const candidate = await fetchNewsForTopic(topic, idx);
     if (candidate) {
       queue.push(candidate);
     }
@@ -164,31 +181,29 @@ export async function GET(req: NextRequest) {
       const safeSummary = rewritten.summary || item.snippet.slice(0, 220);
       const safeContent = rewritten.content || `<p>${item.snippet}</p>`;
 
-      let processedImageUrl: string | null = item.imageUrl || null;
-      if (item.imageUrl) {
-        try {
-          const imgBuffer = await runImageProcessor(item.imageUrl);
-          if (imgBuffer) {
-            const fileName = `news-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 7)}.jpg`;
-            const { error: uploadErr } = await db.storage
-              .from('news-images')
-              .upload(fileName, imgBuffer, {
-                contentType: 'image/jpeg',
-                upsert: true,
-              });
+      let processedImageUrl: string = item.imageUrl;
+      try {
+        const imgBuffer = await runImageProcessor(item.imageUrl);
+        if (imgBuffer) {
+          const fileName = `news-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 7)}.jpg`;
+          const { error: uploadErr } = await db.storage
+            .from('news-images')
+            .upload(fileName, imgBuffer, {
+              contentType: 'image/jpeg',
+              upsert: true,
+            });
 
-            if (!uploadErr) {
-              const { data: pubData } = db.storage
-                .from('news-images')
-                .getPublicUrl(fileName);
-              if (pubData?.publicUrl) {
-                processedImageUrl = pubData.publicUrl;
-              }
+          if (!uploadErr) {
+            const { data: pubData } = db.storage
+              .from('news-images')
+              .getPublicUrl(fileName);
+            if (pubData?.publicUrl) {
+              processedImageUrl = pubData.publicUrl;
             }
           }
-        } catch {
-          processedImageUrl = item.imageUrl || null;
         }
+      } catch {
+        processedImageUrl = item.imageUrl;
       }
 
       const { error: insertError } = await db.from('articles').insert({
@@ -204,17 +219,7 @@ export async function GET(req: NextRequest) {
       });
 
       if (insertError) {
-        const { error: fallbackError } = await db.from('articles').insert({
-          title: safeTitle,
-          slug: safeSlug,
-          summary: safeSummary,
-          content: safeContent,
-          image_url: processedImageUrl,
-        });
-
-        if (fallbackError) {
-          throw new Error(fallbackError.message);
-        }
+        throw new Error(insertError.message);
       }
 
       publishedTitles.push(safeTitle);
