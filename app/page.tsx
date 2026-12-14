@@ -1,7 +1,8 @@
 import Link from 'next/link';
+import { unstable_noStore as noStore } from 'next/cache';
 import { supabaseAdmin } from '@/lib/supabase';
 
-export const dynamic = 'force-dynamic';
+export const revalidate = 0;
 
 interface ArticleRow {
   id: string;
@@ -26,6 +27,8 @@ export default async function HomePage({
 }: {
   searchParams: Promise<{ category?: string; q?: string }>;
 }) {
+  noStore();
+
   const resolvedParams = await searchParams;
   const selectedCategory = resolvedParams?.category || 'All';
   const queryText = (resolvedParams?.q || '').trim().toLowerCase();
