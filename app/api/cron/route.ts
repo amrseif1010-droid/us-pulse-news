@@ -98,6 +98,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ ok: false, error: 'Unauthorized' }, { status: 401 });
   }
 
+  const db = supabaseAdmin as any;
   const trendingTopics = await fetchUSTrendingTopics();
   const publishedTitles: string[] = [];
   const errors: string[] = [];
@@ -107,7 +108,7 @@ export async function GET(req: NextRequest) {
   for (const topic of trendingTopics) {
     if (queue.length >= 3) break;
 
-    const { data: existing } = await supabaseAdmin
+    const { data: existing } = await db
       .from('articles')
       .select('id')
       .ilike('title', `%${topic.slice(0, 35)}%`)
@@ -138,7 +139,7 @@ export async function GET(req: NextRequest) {
         processedImageUrl = null;
       }
 
-      const { error: insertError } = await supabaseAdmin.from('articles').insert({
+      const { error: insertError } = await db.from('articles').insert({
         title: rewritten.title,
         slug: rewritten.slug,
         category: rewritten.category,
@@ -150,7 +151,7 @@ export async function GET(req: NextRequest) {
       });
 
       if (insertError) {
-        const { error: fallbackError } = await supabaseAdmin.from('articles').insert({
+        const { error: fallbackError } = await db.from('articles').insert({
           title: rewritten.title,
           summary: rewritten.summary,
           content: rewritten.content,
