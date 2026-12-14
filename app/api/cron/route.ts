@@ -12,21 +12,36 @@ interface NewsCandidate {
   imageUrl?: string;
 }
 
+function makeSafeSlug(title: string, index: number): string {
+  const base = (title || 'us-news')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s-]/g, '')
+    .trim()
+    .replace(/\s+/g, '-')
+    .replace(/-+/g, '-')
+    .slice(0, 65);
+  return `${base || 'us-news'}-${Date.now().toString(36)}-${index}`;
+}
+
 async function fetchUSTrendingTopics(): Promise<string[]> {
   try {
-    const res = await fetch(
-      'https://trends.google.com/trending/rss?geo=US',
-      {
-        headers: { 'User-Agent': 'Mozilla/5.0' },
-        cache: 'no-store',
-      }
-    );
+    const res = await fetch('https://trends.google.com/trending/rss?geo=US', {
+      headers: { 'User-Agent': 'Mozilla/5.0' },
+      cache: 'no-store',
+    });
     if (res.ok) {
       const xml = await res.text();
-      const matches = [...xml.matchAll(/<title><!\[CDATA\[(.*?)\]\]><\/title>|<title>(.*?)<\/title>/g)];
+      const matches = [
+        ...xml.matchAll(/<title><!\[CDATA\[(.*?)\]\]><\/title>|<title>(.*?)<\/title>/g),
+      ];
       const topics = matches
         .map((m) => (m[1] || m[2] || '').trim())
-        .filter((t) => t && !t.toLowerCase().includes('daily search trends') && !t.toLowerCase().includes('trending'));
+        .filter(
+          (t) =>
+            t &&
+            !t.toLowerCase().includes('daily search trends') &&
+            !t.toLowerCase().includes('trending')
+        );
       if (topics.length > 0) {
         return [...new Set(topics)].slice(0, 8);
       }
@@ -60,8 +75,12 @@ async function fetchNewsForTopic(topic: string): Promise<NewsCandidate | null> {
     if (!itemMatch) return null;
 
     const itemXml = itemMatch[1];
-    const titleMatch = itemXml.match(/<title><!\[CDATA\[([\s\S]*?)\]\]>|<title>([\s\S]*?)<\/title>/);
-    const descMatch = itemXml.match(/<description><!\[CDATA\[([\s\S]*?)\]\]>|<description>([\s\S]*?)<\/description>/);
+    const titleMatch = itemXml.match(
+      /<title><!\[CDATA\[([\s\S]*?)\]\]>|<title>([\s\S]*?)<\/title>/
+    );
+    const descMatch = itemXml.match(
+      /<description><!\[CDATA\[([\s\S]*?)\]\]>|<description>([\s\S]*?)<\/description>/
+    );
 
     const rawTitle = (titleMatch?.[1] || titleMatch?.[2] || topic)
       .replace(/\s+-\s+[^-]+$/, '')
@@ -99,6 +118,10 @@ export async function GET(req: NextRequest) {
   }
 
   const db = supabaseAdmin as any;
+  const runImageProcessor = processNewsImage as (
+    img: string
+  ) => Promise<Buffer | null>;
+
   const trendingTopics = await fetchUSTrendingTopics();
   const publishedTitles: string[] = [];
   const errors: string[] = [];
@@ -124,7 +147,8 @@ export async function GET(req: NextRequest) {
     }
   }
 
-  for (const item of queue) {
+  for (let i = 0; i < queue.length; i++) {
+    const item = queue[i];
     try {
       const rewritten = await rewriteNewsWithGemini(
         item.title,
@@ -132,12 +156,18 @@ export async function GET(req: NextRequest) {
         item.trendingTopic
       );
 
+      const safeTitle = (rewritten.title || item.title || item.trendingTopic || 'US Story').trim();
+      const safeSlug =
+        rewritten.slug && rewritten.slug.trim().length > 0
+          ? `${rewritten.slug.trim()}-${i}`
+          : makeSafeSlug(safeTitle, i);
+
       let processedImageUrl: string | null = item.imageUrl || null;
       if (item.imageUrl) {
         try {
-          const imgBuffer = await processNewsImage(item.imageUrl);
+          const imgBuffer = await runImageProcessor(item.imageUrl);
           if (imgBuffer) {
-            const fileName = `news-${Date.now()}-${Math.random().toString(36).slice(2, 7)}.jpg`;
+            const fileName = `news-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 7)}.jpg`;
             const { error: uploadErr } = await db.storage
               .from('news-images')
               .upload(fileName, imgBuffer, {
@@ -160,21 +190,22 @@ export async function GET(req: NextRequest) {
       }
 
       const { error: insertError } = await db.from('articles').insert({
-        title: rewritten.title,
-        slug: rewritten.slug,
-        category: rewritten.category,
-        meta_description: rewritten.metaDescription,
-        tags: rewritten.tags,
-        summary: rewritten.summary,
-        content: rewritten.content,
+        title: safeTitle,
+        slug: safeSlug,
+        category: rewritten.category || 'US News',
+        meta_description: rewritten.metaDescription || rewritten.summary || item.snippet.slice(0, 155),
+        tags: rewritten.tags || [],
+        summary: rewritten.summary || item.snippet.slice(0, 220),
+        content: rewritten.content || `<p>${item.snippet}</p>`,
         image_url: processedImageUrl,
       });
 
       if (insertError) {
         const { error: fallbackError } = await db.from('articles').insert({
-          title: rewritten.title,
-          summary: rewritten.summary,
-          content: rewritten.content,
+          title: safeTitle,
+          slug: safeSlug,
+          summary: rewritten.summary || item.snippet.slice(0, 220),
+          content: rewritten.content || `<p>${item.snippet}</p>`,
           image_url: processedImageUrl,
         });
 
@@ -183,7 +214,7 @@ export async function GET(req: NextRequest) {
         }
       }
 
-      publishedTitles.push(rewritten.title);
+      publishedTitles.push(safeTitle);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
       errors.push(message);
