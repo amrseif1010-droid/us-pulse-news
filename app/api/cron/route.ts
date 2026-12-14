@@ -161,6 +161,8 @@ export async function GET(req: NextRequest) {
         rewritten.slug && rewritten.slug.trim().length > 0
           ? `${rewritten.slug.trim()}-${i}`
           : makeSafeSlug(safeTitle, i);
+      const safeSummary = rewritten.summary || item.snippet.slice(0, 220);
+      const safeContent = rewritten.content || `<p>${item.snippet}</p>`;
 
       let processedImageUrl: string | null = item.imageUrl || null;
       if (item.imageUrl) {
@@ -193,10 +195,11 @@ export async function GET(req: NextRequest) {
         title: safeTitle,
         slug: safeSlug,
         category: rewritten.category || 'US News',
-        meta_description: rewritten.metaDescription || rewritten.summary || item.snippet.slice(0, 155),
+        meta_description: rewritten.metaDescription || safeSummary.slice(0, 155),
         tags: rewritten.tags || [],
-        summary: rewritten.summary || item.snippet.slice(0, 220),
-        content: rewritten.content || `<p>${item.snippet}</p>`,
+        summary: safeSummary,
+        excerpt: safeSummary,
+        content: safeContent,
         image_url: processedImageUrl,
       });
 
@@ -204,8 +207,8 @@ export async function GET(req: NextRequest) {
         const { error: fallbackError } = await db.from('articles').insert({
           title: safeTitle,
           slug: safeSlug,
-          summary: rewritten.summary || item.snippet.slice(0, 220),
-          content: rewritten.content || `<p>${item.snippet}</p>`,
+          summary: safeSummary,
+          content: safeContent,
           image_url: processedImageUrl,
         });
 
