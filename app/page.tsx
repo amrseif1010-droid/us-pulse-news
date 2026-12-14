@@ -1,339 +1,240 @@
 import Link from 'next/link';
 import { Suspense } from 'react';
+import { notFound } from 'next/navigation';
 import { supabaseAdmin } from '@/lib/supabase';
 
-interface ArticleRow {
+interface ArticleDetail {
   id: string;
   slug?: string | null;
   title: string;
   category?: string | null;
   meta_description?: string | null;
   summary?: string | null;
+  excerpt?: string | null;
+  content?: string | null;
+  body?: string | null;
   image_url?: string | null;
+  tags?: string[] | null;
   created_at?: string | null;
 }
 
-const CATEGORIES = ['All', 'US News', 'Tech', 'Sports', 'Business', 'Politics', 'Entertainment'];
-
-function getArticleHref(article: ArticleRow): string {
-  const identifier = article.slug && article.slug.trim().length > 0 ? article.slug : article.id;
-  return `/article/${encodeURIComponent(identifier)}`;
-}
-
-async function NewsFeed({
-  searchParamsPromise,
+async function ArticleContent({
+  paramsPromise,
 }: {
-  searchParamsPromise: Promise<{ category?: string; q?: string }>;
+  paramsPromise: Promise<{ slug: string }>;
 }) {
-  const resolvedParams = await searchParamsPromise;
-  const selectedCategory = resolvedParams?.category || 'All';
-  const queryText = (resolvedParams?.q || '').trim().toLowerCase();
-
+  const { slug } = await paramsPromise;
+  const decodedSlug = decodeURIComponent(slug || '');
   const db = supabaseAdmin as any;
-  const { data, error } = await db
+
+  let article: ArticleDetail | null = null;
+
+  const { data: bySlug } = await db
     .from('articles')
     .select('*')
+    .eq('slug', decodedSlug)
+    .limit(1);
+
+  if (Array.isArray(bySlug) && bySlug.length > 0) {
+    article = bySlug[0];
+  } else {
+    const { data: byId } = await db
+      .from('articles')
+      .select('*')
+      .eq('id', decodedSlug)
+      .limit(1);
+
+    if (Array.isArray(byId) && byId.length > 0) {
+      article = byId[0];
+    }
+  }
+
+  if (!article) {
+    notFound();
+  }
+
+  const { data: relatedData } = await db
+    .from('articles')
+    .select('id, slug, title, category, image_url, created_at')
+    .neq('id', article.id)
     .order('created_at', { ascending: false })
-    .limit(30);
+    .limit(3);
 
-  const allArticles: ArticleRow[] = Array.isArray(data) ? data : [];
+  const relatedArticles: ArticleDetail[] = Array.isArray(relatedData) ? relatedData : [];
+  const rawHtml =
+    article.content ||
+    article.body ||
+    (article.summary ? `<p>${article.summary}</p>` : '') ||
+    (article.excerpt ? `<p>${article.excerpt}</p>` : '<p>Full report available shortly.</p>');
 
-  const filteredArticles = allArticles.filter((item) => {
-    const itemCategory = (item.category || 'US News').toLowerCase();
-    const matchesCategory =
-      selectedCategory === 'All' || itemCategory === selectedCategory.toLowerCase();
+  const formattedHtml = rawHtml.includes('<p>') || rawHtml.includes('<h2>')
+    ? rawHtml
+    : rawHtml
+        .split(/\n+/)
+        .filter((line) => line.trim().length > 0)
+        .map((line) => `<p>${line}</p>`)
+        .join('\n');
 
-    const matchesQuery =
-      !queryText ||
-      (item.title || '').toLowerCase().includes(queryText) ||
-      (item.summary || '').toLowerCase().includes(queryText) ||
-      (item.meta_description || '').toLowerCase().includes(queryText);
-
-    return matchesCategory && matchesQuery;
-  });
-
-  const featuredArticle = filteredArticles[0] || null;
-  const restArticles = featuredArticle ? filteredArticles.slice(1) : [];
+  const tagsList = Array.isArray(article.tags) ? article.tags : [];
 
   return (
     <div dir="ltr" className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
-      {/* Top Breaking / Live Ticker */}
-      <div className="bg-red-700 text-white text-xs sm:text-sm py-2 px-4">
-        <div className="max-w-6xl mx-auto flex items-center gap-3 overflow-x-auto whitespace-nowrap">
-          <span className="bg-white text-red-700 font-bold px-2 py-0.5 rounded uppercase tracking-wider text-[11px]">
-            24/7 US Pulse
-          </span>
-          <span className="font-medium">
-            {allArticles[0]?.title
-              ? `Latest Headline: ${allArticles[0].title}`
-              : 'Live US trending stories updated automatically every 30 minutes.'}
-          </span>
-        </div>
-      </div>
-
-      {/* Header & Navigation */}
-      <header className="bg-white border-b border-slate-200 sticky top-0 z-30 shadow-xs">
-        <div className="max-w-6xl mx-auto px-4 py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+      {/* Header */}
+      <header className="bg-white border-b border-slate-200 sticky top-0 z-30">
+        <div className="max-w-4xl mx-auto px-4 py-4 flex items-center justify-between">
           <Link href="/" className="flex items-center gap-2.5">
-            <span className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-slate-900 text-white font-extrabold text-base">
+            <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-slate-900 text-white font-extrabold text-sm">
               UP
             </span>
-            <div>
-              <h1 className="text-xl sm:text-2xl font-black tracking-tight text-slate-900 leading-none">
-                US Pulse News
-              </h1>
-              <p className="text-xs text-slate-500 mt-1">
-                Real-Time US Trends, Analysis &amp; Breaking Coverage
-              </p>
-            </div>
+            <span className="text-lg sm:text-xl font-black tracking-tight text-slate-900">
+              US Pulse News
+            </span>
           </Link>
 
-          <form action="/" method="GET" className="flex items-center gap-2 w-full sm:w-auto">
-            {selectedCategory !== 'All' && (
-              <input type="hidden" name="category" value={selectedCategory} />
-            )}
-            <input
-              type="search"
-              name="q"
-              defaultValue={resolvedParams?.q || ''}
-              placeholder="Search US news..."
-              className="w-full sm:w-60 rounded-lg border border-slate-300 bg-slate-50 px-3 py-1.5 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900"
-            />
-            <button
-              type="submit"
-              className="rounded-lg bg-slate-900 px-3.5 py-1.5 text-sm font-semibold text-white hover:bg-slate-800 transition"
-            >
-              Search
-            </button>
-          </form>
+          <Link
+            href="/"
+            className="text-xs sm:text-sm font-semibold text-slate-700 hover:text-red-700 transition"
+          >
+            &larr; Back to Headlines
+          </Link>
         </div>
-
-        {/* Category Tabs */}
-        <nav className="border-t border-slate-100 bg-white">
-          <div className="max-w-6xl mx-auto px-4 py-2.5 flex items-center gap-2 overflow-x-auto">
-            {CATEGORIES.map((cat) => {
-              const active = selectedCategory.toLowerCase() === cat.toLowerCase();
-              const href = cat === 'All' ? '/' : `/?category=${encodeURIComponent(cat)}`;
-              return (
-                <Link
-                  key={cat}
-                  href={href}
-                  className={`px-3.5 py-1.5 rounded-full text-xs sm:text-sm font-semibold whitespace-nowrap transition ${
-                    active
-                      ? 'bg-slate-900 text-white'
-                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                  }`}
-                >
-                  {cat}
-                </Link>
-              );
-            })}
-          </div>
-        </nav>
       </header>
 
-      {/* Main Content */}
-      <main className="max-w-6xl w-full mx-auto px-4 py-6 flex-1 space-y-8">
-        {error && (
-          <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800">
-            Unable to load articles right now. Please refresh the page.
-          </div>
-        )}
+      {/* Main Article */}
+      <main className="max-w-4xl w-full mx-auto px-4 py-8 flex-1">
+        <article className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+          <div className="p-6 sm:p-10 space-y-6">
+            {/* Category & Date */}
+            <div className="flex flex-wrap items-center gap-3 text-xs">
+              <span className="rounded-md bg-red-100 text-red-700 px-2.5 py-1 font-bold uppercase">
+                {article.category || 'US News'}
+              </span>
+              <span className="text-slate-500">
+                {article.created_at
+                  ? new Date(article.created_at).toLocaleDateString('en-US', {
+                      weekday: 'short',
+                      month: 'long',
+                      day: 'numeric',
+                      year: 'numeric',
+                    })
+                  : 'Published Today'}
+              </span>
+            </div>
 
-        {/* Top Ad Slot Placeholder */}
-        <div className="rounded-xl border border-dashed border-slate-300 bg-white/80 py-3 px-4 text-center text-xs text-slate-400">
-          Sponsored Placement / Ad Slot (728x90 Responsive)
-        </div>
+            {/* Title */}
+            <h1 className="text-2xl sm:text-4xl font-black text-slate-900 leading-tight">
+              {article.title}
+            </h1>
 
-        {!featuredArticle ? (
-          <div className="rounded-2xl bg-white border border-slate-200 p-10 text-center space-y-3">
-            <h2 className="text-lg font-bold text-slate-800">No matching stories found</h2>
-            <p className="text-sm text-slate-500">
-              Try switching categories or clearing your search query.
-            </p>
-            <Link
-              href="/"
-              className="inline-block mt-2 rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white"
-            >
-              View All Stories
-            </Link>
-          </div>
-        ) : (
-          <>
-            {/* Featured Lead Story */}
-            <section className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs grid grid-cols-1 lg:grid-cols-12">
-              <Link
-                href={getArticleHref(featuredArticle)}
-                className="lg:col-span-7 block bg-slate-100 overflow-hidden min-h-60 sm:min-h-80"
-              >
-                {featuredArticle.image_url ? (
-                  <img
-                    src={featuredArticle.image_url}
-                    alt={featuredArticle.title}
-                    className="w-full h-full object-cover hover:scale-[1.02] transition duration-300"
-                  />
-                ) : (
-                  <div className="w-full h-full flex items-center justify-center text-slate-400 text-sm">
-                    US Pulse News Coverage
-                  </div>
-                )}
-              </Link>
-
-              <div className="lg:col-span-5 p-6 sm:p-8 flex flex-col justify-between space-y-4">
-                <div className="space-y-3">
-                  <div className="flex items-center gap-2">
-                    <span className="rounded-md bg-red-100 text-red-700 px-2.5 py-0.5 text-xs font-bold uppercase">
-                      Top Story
-                    </span>
-                    <span className="rounded-md bg-slate-100 text-slate-700 px-2.5 py-0.5 text-xs font-semibold">
-                      {featuredArticle.category || 'US News'}
-                    </span>
-                  </div>
-
-                  <h2 className="text-2xl sm:text-3xl font-extrabold text-slate-900 leading-tight">
-                    <Link href={getArticleHref(featuredArticle)} className="hover:text-red-700 transition">
-                      {featuredArticle.title}
-                    </Link>
-                  </h2>
-
-                  <p className="text-sm sm:text-base text-slate-600 leading-relaxed">
-                    {featuredArticle.summary || featuredArticle.meta_description || ''}
-                  </p>
-                </div>
-
-                <div className="pt-4 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
-                  <span>
-                    {featuredArticle.created_at
-                      ? new Date(featuredArticle.created_at).toLocaleDateString('en-US', {
-                          month: 'short',
-                          day: 'numeric',
-                          year: 'numeric',
-                        })
-                      : 'Published Today'}
-                  </span>
-                  <Link
-                    href={getArticleHref(featuredArticle)}
-                    className="font-bold text-slate-900 hover:text-red-700 transition"
-                  >
-                    Read Full Story &rarr;
-                  </Link>
-                </div>
-              </div>
-            </section>
-
-            {/* Articles Grid */}
-            {restArticles.length > 0 && (
-              <section className="space-y-4">
-                <div className="flex items-center justify-between">
-                  <h2 className="text-lg sm:text-xl font-extrabold text-slate-900">
-                    {selectedCategory === 'All' ? 'Latest Stories' : `${selectedCategory} Coverage`}
-                  </h2>
-                  <span className="text-xs text-slate-500">{restArticles.length} stories</span>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-                  {restArticles.map((article) => (
-                    <article
-                      key={article.id}
-                      className="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-xs flex flex-col justify-between hover:shadow-md transition"
-                    >
-                      <div>
-                        <Link
-                          href={getArticleHref(article)}
-                          className="block aspect-video bg-slate-100 overflow-hidden"
-                        >
-                          {article.image_url ? (
-                            <img
-                              src={article.image_url}
-                              alt={article.title}
-                              className="w-full h-full object-cover hover:scale-[1.03] transition duration-300"
-                            />
-                          ) : (
-                            <div className="w-full h-full flex items-center justify-center text-slate-400 text-xs">
-                              US Pulse News
-                            </div>
-                          )}
-                        </Link>
-
-                        <div className="p-4 space-y-2.5">
-                          <div className="flex items-center justify-between gap-2 text-xs">
-                            <span className="font-bold text-red-700 uppercase">
-                              {article.category || 'US News'}
-                            </span>
-                            <span className="text-slate-400">
-                              {article.created_at
-                                ? new Date(article.created_at).toLocaleDateString('en-US', {
-                                    month: 'short',
-                                    day: 'numeric',
-                                  })
-                                : ''}
-                            </span>
-                          </div>
-
-                          <h3 className="text-base sm:text-lg font-bold text-slate-900 leading-snug line-clamp-2">
-                            <Link
-                              href={getArticleHref(article)}
-                              className="hover:text-red-700 transition"
-                            >
-                              {article.title}
-                            </Link>
-                          </h3>
-
-                          <p className="text-sm text-slate-600 line-clamp-3 leading-relaxed">
-                            {article.summary || article.meta_description || ''}
-                          </p>
-                        </div>
-                      </div>
-
-                      <div className="px-4 pb-4 pt-2">
-                        <Link
-                          href={getArticleHref(article)}
-                          className="inline-flex items-center text-xs font-bold text-slate-900 hover:text-red-700 transition"
-                        >
-                          Read full article &rarr;
-                        </Link>
-                      </div>
-                    </article>
-                  ))}
-                </div>
-              </section>
+            {/* Summary Lead */}
+            {(article.summary || article.excerpt) && (
+              <p className="text-base sm:text-lg text-slate-600 leading-relaxed border-l-4 border-red-700 pl-4">
+                {article.summary || article.excerpt}
+              </p>
             )}
-          </>
+
+            {/* Featured Image */}
+            {article.image_url && (
+              <div className="rounded-xl overflow-hidden bg-slate-100 border border-slate-200">
+                <img
+                  src={article.image_url}
+                  alt={article.title}
+                  className="w-full max-h-[460px] object-cover"
+                />
+              </div>
+            )}
+
+            {/* Top In-Article Ad Slot */}
+            <div className="rounded-lg border border-dashed border-slate-300 bg-slate-50 py-3 px-4 text-center text-xs text-slate-400">
+              Sponsored Placement / In-Article Ad Slot
+            </div>
+
+            {/* Article Body */}
+            <div
+              className="space-y-4 text-slate-800 text-base sm:text-[17px] leading-8 [&_h2]:text-xl [&_h2]:sm:text-2xl [&_h2]:font-extrabold [&_h2]:text-slate-900 [&_h2]:pt-4 [&_h3]:text-lg [&_h3]:font-bold [&_h3]:text-slate-900 [&_h3]:pt-2 [&_ul]:list-disc [&_ul]:pl-6 [&_ul]:space-y-2 [&_strong]:font-bold [&_strong]:text-slate-900"
+              dangerouslySetInnerHTML={{ __html: formattedHtml }}
+            />
+
+            {/* Tags */}
+            {tagsList.length > 0 && (
+              <div className="pt-6 border-t border-slate-100 flex flex-wrap items-center gap-2">
+                <span className="text-xs font-bold text-slate-500 uppercase mr-1">Topics:</span>
+                {tagsList.map((tag, i) => (
+                  <Link
+                    key={`${tag}-${i}`}
+                    href={`/?q=${encodeURIComponent(tag)}`}
+                    className="rounded-full bg-slate-100 hover:bg-slate-200 px-3 py-1 text-xs font-medium text-slate-700 transition"
+                  >
+                    #{tag}
+                  </Link>
+                ))}
+              </div>
+            )}
+          </div>
+        </article>
+
+        {/* Related Stories */}
+        {relatedArticles.length > 0 && (
+          <section className="mt-10 space-y-4">
+            <h2 className="text-lg sm:text-xl font-extrabold text-slate-900">
+              More Trending US Stories
+            </h2>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              {relatedArticles.map((rel) => {
+                const href = `/article/${encodeURIComponent(rel.slug || rel.id)}`;
+                return (
+                  <Link
+                    key={rel.id}
+                    href={href}
+                    className="bg-white rounded-xl border border-slate-200 overflow-hidden hover:shadow-md transition flex flex-col"
+                  >
+                    {rel.image_url && (
+                      <div className="aspect-video bg-slate-100 overflow-hidden">
+                        <img
+                          src={rel.image_url}
+                          alt={rel.title}
+                          className="w-full h-full object-cover"
+                        />
+                      </div>
+                    )}
+                    <div className="p-4 space-y-1.5">
+                      <span className="text-[11px] font-bold text-red-700 uppercase">
+                        {rel.category || 'US News'}
+                      </span>
+                      <h3 className="text-sm font-bold text-slate-900 line-clamp-2 leading-snug">
+                        {rel.title}
+                      </h3>
+                    </div>
+                  </Link>
+                );
+              })}
+            </div>
+          </section>
         )}
       </main>
 
       {/* Footer */}
-      <footer className="bg-slate-900 text-slate-300 mt-12">
-        <div className="max-w-6xl mx-auto px-4 py-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs">
-          <div>
-            <span className="font-bold text-white">US Pulse News</span> &copy; {new Date().getFullYear()}. All rights reserved.
-          </div>
-          <div className="flex items-center gap-5 text-slate-400">
-            <Link href="/" className="hover:text-white transition">Home</Link>
-            <Link href="/?category=Tech" className="hover:text-white transition">Tech</Link>
-            <Link href="/?category=Sports" className="hover:text-white transition">Sports</Link>
-            <Link href="/?category=Business" className="hover:text-white transition">Business</Link>
-          </div>
-        </div>
+      <footer className="bg-slate-900 text-slate-400 mt-12 py-6 px-4 text-center text-xs">
+        <span className="font-bold text-white">US Pulse News</span> &copy; {new Date().getFullYear()}. All rights reserved.
       </footer>
     </div>
   );
 }
 
-export default function HomePage({
-  searchParams,
+export default function ArticlePage({
+  params,
 }: {
-  searchParams: Promise<{ category?: string; q?: string }>;
+  params: Promise<{ slug: string }>;
 }) {
   return (
     <Suspense
       fallback={
         <div className="min-h-screen bg-slate-50 flex items-center justify-center text-slate-500 text-sm">
-          Loading US Pulse News...
+          Loading article...
         </div>
       }
     >
-      <NewsFeed searchParamsPromise={searchParams} />
+      <ArticleContent paramsPromise={params} />
     </Suspense>
   );
 }
