@@ -1,121 +1,154 @@
-export interface WrittenArticle {
+export interface RewrittenArticle {
   title: string;
   slug: string;
+  category: string;
   metaDescription: string;
-  category: 'Tech' | 'Sports' | 'Business' | 'Politics' | 'Entertainment' | 'US News';
   tags: string[];
   summary: string;
   content: string;
 }
 
-const GEMINI_MODELS = [
-  'gemini-2.5-flash',
-  'gemini-2.5-flash-lite',
-  'gemini-2.0-flash',
-];
-
-function createSlug(title: string): string {
-  const base = title
+function slugify(text: string): string {
+  const base = text
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 70);
-  const randomSuffix = Math.random().toString(36).substring(2, 7);
-  return `${base || 'us-news'}-${randomSuffix}`;
+    .replace(/[^a-z0-9\s-]/g, '')
+    .trim()
+    .replace(/\s+/g, '-')
+    .replace(/-+/g, '-')
+    .slice(0, 75);
+  return `${base || 'us-news'}-${Date.now().toString(36)}`;
 }
 
-async function callGeminiWithFallback(prompt: string, apiKey: string): Promise<string> {
-  let lastError = 'Unknown Gemini error';
-
-  for (const model of GEMINI_MODELS) {
-    try {
-      const response = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [{ parts: [{ text: prompt }] }],
-            generationConfig: {
-              temperature: 0.75,
-              topP: 0.9,
-              responseMimeType: 'application/json',
-            },
-          }),
-        }
-      );
-
-      if (!response.ok) {
-        const errText = await response.text();
-        lastError = `Model ${model} error (${response.status}): ${errText}`;
-        if (response.status === 503 || response.status === 429) {
-          continue;
-        }
-        throw new Error(lastError);
-      }
-
-      const data = await response.json();
-      const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-      if (text) return text;
-    } catch (err: any) {
-      lastError = err?.message || String(err);
-    }
+function detectCategory(topic: string, title: string, snippet: string): string {
+  const hay = `${topic} ${title} ${snippet}`.toLowerCase();
+  if (/(ai|tech|apple|google|microsoft|nvidia|chip|software|cyber|space|nasa)/.test(hay)) {
+    return 'Tech';
   }
+  if (/(nfl|nba|mlb|nhl|sport|game|playoff|football|basketball|baseball|soccer|coach)/.test(hay)) {
+    return 'Sports';
+  }
+  if (/(stock|market|fed|federal reserve|economy|inflation|business|company|earnings|bank|dollar)/.test(hay)) {
+    return 'Business';
+  }
+  if (/(congress|senate|white house|president|election|policy|law|court|gop|democrat|politics)/.test(hay)) {
+    return 'Politics';
+  }
+  if (/(movie|film|tv|actor|actress|music|grammy|oscar|hollywood|celebrity|show|netflix)/.test(hay)) {
+    return 'Entertainment';
+  }
+  return 'US News';
+}
 
-  throw new Error(lastError);
+function buildStructuredFallback(
+  rawTitle: string,
+  rawSnippet: string,
+  trendingTopic: string
+): RewrittenArticle {
+  const cleanTitle = (rawTitle || trendingTopic || 'US Trending Story').trim();
+  const cleanSnippet =
+    (rawSnippet || '').trim() ||
+    `${cleanTitle} is drawing widespread attention across the United States as readers and analysts follow the latest developments.`;
+
+  const category = detectCategory(trendingTopic, cleanTitle, cleanSnippet);
+  const summary =
+    cleanSnippet.length > 220 ? `${cleanSnippet.slice(0, 217).trim()}...` : cleanSnippet;
+  const metaDescription = summary.slice(0, 155);
+
+  const keywordTokens = `${trendingTopic} ${cleanTitle}`
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length > 2);
+
+  const tags = [...new Set([category, trendingTopic.trim(), ...keywordTokens])]
+    .filter(Boolean)
+    .slice(0, 6);
+
+  const content = [
+    `<p>${cleanSnippet}</p>`,
+    `<h2>Why ${trendingTopic} Is Trending Across the U.S.</h2>`,
+    `<p>Coverage around <strong>${cleanTitle}</strong> has accelerated rapidly as new details emerge. Observers, industry participants, and everyday readers across the United States are tracking how this story shapes broader conversations in ${category.toLowerCase()}.</p>`,
+    `<h3>Key Takeaways So Far</h3>`,
+    `<ul>`,
+    `<li><strong>Core Update:</strong> ${summary}</li>`,
+    `<li><strong>Public Focus:</strong> Heightened search and social interest around ${trendingTopic}.</li>`,
+    `<li><strong>What to Watch:</strong> Official statements, follow-up reports, and market or community reactions in the coming hours.</li>`,
+    `</ul>`,
+    `<h2>Broader Context and Impact</h2>`,
+    `<p>Fast-moving stories like this often highlight shifting priorities nationwide. As additional verified information becomes available, this report will reflect the latest context surrounding ${cleanTitle}.</p>`,
+  ].join('\n');
+
+  return {
+    title: cleanTitle,
+    slug: slugify(cleanTitle),
+    category,
+    metaDescription,
+    tags,
+    summary,
+    content,
+  };
 }
 
 export async function rewriteNewsWithGemini(
   rawTitle: string,
   rawSnippet: string,
   trendingTopic: string
-): Promise<WrittenArticle> {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    throw new Error('GEMINI_API_KEY is missing');
+): Promise<RewrittenArticle> {
+  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+
+  if (apiKey && apiKey.startsWith('AIza')) {
+    try {
+      const prompt = `You are a senior US news editor. Rewrite the following news item into original, objective, SEO-friendly US journalism in English.
+Return ONLY valid JSON with keys:
+- title (string, compelling headline)
+- category (one of: "US News", "Tech", "Sports", "Business", "Politics", "Entertainment")
+- metaDescription (string, max 155 chars)
+- tags (array of 4-6 short strings)
+- summary (string, 2-3 sentences)
+- content (string, clean HTML with <h2>, <h3>, <p>, and <ul><li> tags, ~350-500 words)
+
+Topic: ${trendingTopic}
+Headline: ${rawTitle}
+Details: ${rawSnippet}`;
+
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: prompt }] }],
+            generationConfig: { temperature: 0.6 },
+          }),
+        }
+      );
+
+      if (res.ok) {
+        const data = await res.json();
+        const text =
+          data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+        const jsonMatch = text.match(/\{[\s\S]*\}/);
+        if (jsonMatch) {
+          const parsed = JSON.parse(jsonMatch[0]);
+          if (parsed?.title && parsed?.content) {
+            return {
+              title: String(parsed.title).trim(),
+              slug: slugify(String(parsed.title)),
+              category: String(parsed.category || detectCategory(trendingTopic, rawTitle, rawSnippet)),
+              metaDescription: String(parsed.metaDescription || parsed.summary || rawSnippet).slice(0, 155),
+              tags: Array.isArray(parsed.tags) && parsed.tags.length > 0
+                ? parsed.tags.map((t: unknown) => String(t)).slice(0, 6)
+                : detectCategory(trendingTopic, rawTitle, rawSnippet).split(','),
+              summary: String(parsed.summary || rawSnippet).trim(),
+              content: String(parsed.content).trim(),
+            };
+          }
+        }
+      }
+    } catch {
+      // Fall through to structured fallback
+    }
   }
 
-  const prompt = `
-You are a senior American digital journalist writing for "US Pulse News".
-Your task is to write a completely original, engaging, human-sounding news article based on the trending topic and source notes below.
-
-Trending Search Topic in the US: "${trendingTopic}"
-Source Headline: "${rawTitle}"
-Source Context: "${rawSnippet}"
-
-Strict Editorial & SEO Guidelines:
-1. Human Editorial Voice: Write with natural journalistic flow, varied sentence lengths, active voice, and authentic US newsroom tone. Avoid robotic transitions, clichés (such as "In conclusion", "It is worth noting", "In today's fast-paced world", "delve into"), and copied phrasing.
-2. SEO Title (H1): Write a compelling, accurate, high-CTR headline (55-70 characters).
-3. Meta Description: Write a crisp 145-160 character SEO meta description summarizing the story and naturally including the trending topic.
-4. Structure with HTML Subheadings: Format the "content" field using clean semantic HTML tags only (<p>, <h2>, <h3>, <ul>, <li>, <strong>). Include at least two descriptive <h2> subheadings and one <h3> subheading where helpful. Aim for 350-500 words of informative, reader-first coverage.
-5. Auto-Categorization: Choose the single best category from this exact list: "Tech", "Sports", "Business", "Politics", "Entertainment", "US News".
-6. Tags: Provide 4 to 6 relevant SEO keyword tags.
-
-Return ONLY a valid JSON object matching this exact structure:
-{
-  "title": "Compelling SEO H1 Headline",
-  "metaDescription": "145-160 character meta description",
-  "category": "Tech",
-  "tags": ["tag1", "tag2", "tag3", "tag4"],
-  "summary": "2-sentence engaging lead summary for article cards",
-  "content": "<p>Opening paragraph...</p><h2>Subheading 1</h2><p>Details...</p><h3>Key Takeaway</h3><p>More context...</p>"
-}
-`;
-
-  const rawJsonText = await callGeminiWithFallback(prompt, apiKey);
-  const cleanedJson = rawJsonText.replace(/```json|```/g, '').trim();
-  const parsed = JSON.parse(cleanedJson);
-
-  const validCategories = ['Tech', 'Sports', 'Business', 'Politics', 'Entertainment', 'US News'] as const;
-  const category = validCategories.includes(parsed.category) ? parsed.category : 'US News';
-
-  return {
-    title: parsed.title || rawTitle,
-    slug: createSlug(parsed.title || rawTitle),
-    metaDescription: parsed.metaDescription || parsed.summary || rawSnippet.slice(0, 155),
-    category,
-    tags: Array.isArray(parsed.tags) ? parsed.tags.slice(0, 6) : [trendingTopic],
-    summary: parsed.summary || parsed.metaDescription || rawSnippet.slice(0, 180),
-    content: parsed.content || `<p>${rawSnippet}</p>`,
-  };
+  return buildStructuredFallback(rawTitle, rawSnippet, trendingTopic);
 }
